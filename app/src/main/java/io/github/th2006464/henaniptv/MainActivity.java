@@ -1,7 +1,6 @@
 package io.github.th2006464.henaniptv;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
@@ -15,7 +14,9 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.VideoView;
@@ -25,6 +26,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.net.URI;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Executors;
@@ -43,11 +45,16 @@ public final class MainActivity extends Activity {
     private String tvView;
     private VideoView liveVideo;
     private View liveCover;
+    private ImageView liveDisplay;
     private LiveChannels.Channel liveChannel;
     private Button cityButton;
     private Button civilButton;
     private Button programmes;
+    private TextView liveTitle;
+    private TextView liveState;
     private TextView liveStatus;
+    private CastSheet castSheet;
+    private String castProgramme;
     private boolean foreground;
     private int liveRequest;
     private Future<?> liveResolution;
@@ -61,7 +68,9 @@ public final class MainActivity extends Activity {
         super.onCreate(savedState);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.rgb(18, 26, 35));
+        root.setBackgroundColor(PlayerUi.BACKGROUND);
+        getWindow().setStatusBarColor(PlayerUi.BACKGROUND);
+        getWindow().setNavigationBarColor(PlayerUi.BACKGROUND);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
                     insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
@@ -70,30 +79,30 @@ public final class MainActivity extends Activity {
 
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(16), 0, dp(8), 0);
-        TextView title = new TextView(this);
-        title.setText("河南IPTV");
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(20);
-        header.addView(title, new LinearLayout.LayoutParams(0, dp(48), 1));
+        header.setPadding(dp(16), dp(8), dp(16), dp(12));
+        boolean showingProgrammes = getIntent().getBooleanExtra(SHOW_PROGRAMMES, false);
+        TextView title = PlayerUi.text(this, showingProgrammes ? "节目回看" : "河南 IPTV", 21, PlayerUi.TEXT, true);
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         title.setGravity(Gravity.CENTER_VERTICAL);
-        cast = new Button(this);
-        programmes = new Button(this);
+        cast = PlayerUi.button(this, "投屏", true);
+        programmes = PlayerUi.button(this, "回看", false);
         programmes.setVisibility(View.GONE);
-        programmes.setText("回看");
         programmes.setOnClickListener(view ->
                 startActivity(new Intent(this, MainActivity.class).putExtra(SHOW_PROGRAMMES, true)));
-        header.addView(programmes);
-        cast.setText("投屏");
+        programmes.setMinimumHeight(dp(48));
+        header.addView(programmes, new LinearLayout.LayoutParams(-2, -2));
+        cast.setMinimumHeight(dp(48));
         cast.setOnClickListener(view -> {
             if (receiver == null) findReceivers();
-            else stopCasting();
+            else showCastControls();
         });
-        header.addView(cast);
+        LinearLayout.LayoutParams castLayout = new LinearLayout.LayoutParams(-2, -2);
+        castLayout.leftMargin = dp(8);
+        header.addView(cast, castLayout);
         root.addView(header);
         setContentView(root);
 
-        if (getIntent().getBooleanExtra(SHOW_PROGRAMMES, false)) {
+        if (showingProgrammes) {
             addWebView(root);
             return;
         }
@@ -104,63 +113,95 @@ public final class MainActivity extends Activity {
             addWebView(root);
         } catch (IOException invalidConfiguration) {
             cast.setEnabled(false);
-            addStatus(root).setText("直播源配置无效");
+            root.addView(PlayerUi.text(this, "直播源配置无效", 18, PlayerUi.TEXT, true));
         }
     }
 
     private void addLiveView(LinearLayout root, LiveChannels channels) {
         liveChannel = channels.city;
         programmes.setVisibility(View.VISIBLE);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(16), 0, dp(16), dp(24));
+        scroll.addView(content);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         FrameLayout playerFrame = new FrameLayout(this);
+        playerFrame.setBackground(PlayerUi.surface(this, Color.BLACK, 18, Color.TRANSPARENT));
+        playerFrame.setClipToOutline(true);
         liveVideo = new VideoView(this);
         liveVideo.setKeepScreenOn(true);
         playerFrame.addView(liveVideo, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         liveCover = new View(this);
         liveCover.setBackgroundColor(Color.BLACK);
         playerFrame.addView(liveCover, new FrameLayout.LayoutParams(-1, -1));
+        liveDisplay = new ImageView(this);
+        liveDisplay.setImageDrawable(PlayerUi.displayIcon(PlayerUi.ACCENT));
+        liveDisplay.setVisibility(View.GONE);
+        playerFrame.addView(liveDisplay, new FrameLayout.LayoutParams(dp(54), dp(54), Gravity.CENTER));
         android.util.DisplayMetrics display = getResources().getDisplayMetrics();
-        int playerHeight = Math.min(display.widthPixels * 9 / 16, display.heightPixels / 2);
-        root.addView(playerFrame, new LinearLayout.LayoutParams(-1, playerHeight));
-        liveStatus = addStatus(root);
+        int playerHeight = Math.min((display.widthPixels - dp(32)) * 9 / 16, display.heightPixels / 2);
+        content.addView(playerFrame, new LinearLayout.LayoutParams(-1, playerHeight));
+
+        LinearLayout metadata = new LinearLayout(this);
+        metadata.setGravity(Gravity.CENTER_VERTICAL);
+        liveTitle = PlayerUi.text(this, liveChannel.name, 27, PlayerUi.TEXT, true);
+        metadata.addView(liveTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        liveState = PlayerUi.text(this, "连接中", 14, PlayerUi.ACCENT, true);
+        liveState.setPadding(dp(10), dp(5), dp(10), dp(5));
+        liveState.setBackground(PlayerUi.surface(this, 0xff3b3020, 20, Color.TRANSPARENT));
+        metadata.addView(liveState);
+        LinearLayout.LayoutParams metadataLayout = new LinearLayout.LayoutParams(-1, -2);
+        metadataLayout.topMargin = dp(16);
+        content.addView(metadata, metadataLayout);
+        liveStatus = PlayerUi.text(this, "", 16, PlayerUi.MUTED, false);
+        liveStatus.setPadding(0, dp(8), 0, 0);
+        content.addView(liveStatus);
         liveVideo.setOnPreparedListener(player -> {
             liveCover.setVisibility(View.GONE);
-            liveStatus.setText(liveChannel.name + " · 直播");
+            updateLiveStatus("直播", "");
         });
         liveVideo.setOnErrorListener((player, what, detail) -> {
             liveCover.setVisibility(View.VISIBLE);
-            liveStatus.setText(liveChannel.name + "暂时无法播放，点频道重试");
+            updateLiveStatus("播放中断", "点频道按钮重试");
             return true;
         });
         liveVideo.setOnCompletionListener(player -> {
             liveCover.setVisibility(View.VISIBLE);
-            liveStatus.setText("直播已中断，点频道重试");
+            updateLiveStatus("播放中断", "点频道按钮重试");
         });
 
+        TextView channelLabel = PlayerUi.text(this, "频道", 18, PlayerUi.TEXT, true);
+        channelLabel.setPadding(0, dp(24), 0, dp(10));
+        content.addView(channelLabel);
         LinearLayout buttons = new LinearLayout(this);
-        buttons.setPadding(dp(12), 0, dp(12), dp(12));
         cityButton = addChannelButton(buttons, channels.city);
         civilButton = addChannelButton(buttons, channels.civil);
-        root.addView(buttons);
+        LinearLayout.LayoutParams cityLayout = (LinearLayout.LayoutParams) cityButton.getLayoutParams();
+        cityLayout.rightMargin = dp(10);
+        content.addView(buttons);
     }
 
-    private TextView addStatus(LinearLayout root) {
-        TextView status = new TextView(this);
-        status.setTextColor(Color.WHITE);
-        status.setPadding(dp(16), dp(8), dp(16), dp(8));
-        status.setTextSize(18);
-        root.addView(status);
-        return status;
+    private void updateLiveStatus(String state, String detail) {
+        liveTitle.setText(liveChannel.name);
+        liveState.setText(state);
+        liveStatus.setText(detail);
+        liveStatus.setVisibility(detail.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
     private Button addChannelButton(LinearLayout buttons, LiveChannels.Channel channel) {
-        Button button = new Button(this);
-        button.setText(channel.name);
+        Button button = PlayerUi.button(this, channel.name, false);
         button.setTextSize(18);
+        button.setMinimumHeight(dp(64));
+        button.setSelected(channel == liveChannel);
         button.setOnClickListener(view -> {
             liveChannel = channel;
+            cityButton.setSelected(button == cityButton);
+            civilButton.setSelected(button == civilButton);
             playLiveChannel();
         });
-        buttons.addView(button, new LinearLayout.LayoutParams(0, dp(56), 1));
+        buttons.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
         return button;
     }
 
@@ -169,8 +210,9 @@ public final class MainActivity extends Activity {
         int request = liveRequest;
         LiveChannels.Channel selected = liveChannel;
         liveCover.setVisibility(View.VISIBLE);
+        liveDisplay.setVisibility(View.GONE);
         liveVideo.stopPlayback();
-        liveStatus.setText("正在连接" + selected.name);
+        updateLiveStatus("连接中", "");
         liveResolution = network.submit(() -> {
             try {
                 URI resolved = selected.resolve();
@@ -182,7 +224,7 @@ public final class MainActivity extends Activity {
             } catch (IOException error) {
                 runOnUiThread(() -> {
                     if (foreground && request == liveRequest) {
-                        liveStatus.setText(selected.name + "直播源暂不可用，点频道重试");
+                        updateLiveStatus("连接失败", "直播源暂不可用。点频道按钮重试。");
                     }
                 });
             }
@@ -240,7 +282,9 @@ public final class MainActivity extends Activity {
 
     private void findReceivers() {
         cast.setEnabled(false);
-        cast.setText("搜索电视");
+        cast.setText("搜索中");
+        CastSheet sheet = visibleCastSheet();
+        sheet.searching();
         network.execute(() -> {
             WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
             WifiManager.MulticastLock lock = wifi == null ? null : wifi.createMulticastLock("henan-iptv");
@@ -249,10 +293,7 @@ public final class MainActivity extends Activity {
                 List<Dlna.Device> devices = Dlna.discover();
                 runOnUiThread(() -> showReceivers(devices));
             } catch (Exception error) {
-                runOnUiThread(() -> {
-                    resetButton();
-                    message("搜索电视失败");
-                });
+                runOnUiThread(() -> showReceivers(Collections.emptyList()));
             } finally {
                 if (lock != null && lock.isHeld()) lock.release();
             }
@@ -262,22 +303,26 @@ public final class MainActivity extends Activity {
     private void showReceivers(List<Dlna.Device> devices) {
         if (isDestroyed() || isFinishing()) return;
         resetButton();
-        if (devices.isEmpty()) {
-            message("未找到支持 DLNA 的电视。请检查电视和手机是否在同一局域网。");
-            return;
+        if (castSheet != null && castSheet.isShowing()) {
+            castSheet.devices(devices, this::castCurrentMedia, this::findReceivers);
         }
-        String[] names = new String[devices.size()];
-        for (int i = 0; i < names.length; i++) {
-            Dlna.Device device = devices.get(i);
-            names[i] = (device.name.isEmpty() ? "电视" : device.name) + " · " + device.control.getHost();
+    }
+
+    private CastSheet visibleCastSheet() {
+        if (castSheet == null || !castSheet.isShowing()) {
+            castSheet = new CastSheet(this);
+            castSheet.show();
         }
-        new AlertDialog.Builder(this).setTitle("选择电视")
-                .setItems(names, (dialog, index) -> castCurrentMedia(devices.get(index)))
-                .setNegativeButton("取消", null).show();
+        return castSheet;
+    }
+
+    private void showCastControls() {
+        visibleCastSheet().connected(receiver, castProgramme, this::stopCasting);
     }
 
     private void castCurrentMedia(Dlna.Device device) {
         cast.setEnabled(false);
+        cast.setText("连接中");
         if (liveVideo != null) {
             LiveChannels.Channel selected = liveChannel;
             setChannelButtonsEnabled(false);
@@ -328,13 +373,16 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing()) return;
                 receiver = device;
-                cast.setText("停止投屏");
+                castProgramme = title;
+                cast.setText("已投屏");
+                cast.setSelected(true);
                 cast.setEnabled(true);
                 if (liveVideo != null) {
                     cancelLiveResolution();
                     liveCover.setVisibility(View.VISIBLE);
+                    liveDisplay.setVisibility(View.VISIBLE);
                     liveVideo.stopPlayback();
-                    liveStatus.setText("已发送至电视 · " + title);
+                    updateLiveStatus("已投屏", "已发送至 " + CastSheet.deviceName(device));
                 } else {
                     web.evaluateJavascript("(() => { const video = document.querySelector('#vs video'); "
                             + "if (video && !video.muted) { video.dataset.henanIptvMuted = 'true'; video.muted = true; } })()", null);
@@ -394,6 +442,7 @@ public final class MainActivity extends Activity {
     private void resetButton() {
         cast.setEnabled(true);
         cast.setText("投屏");
+        cast.setSelected(false);
         setChannelButtonsEnabled(true);
     }
 
@@ -424,6 +473,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (castSheet != null) castSheet.dismiss();
         network.execute(this::stopOnNetwork);
         network.shutdown();
         if (web != null) web.destroy();

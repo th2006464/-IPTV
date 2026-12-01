@@ -22,8 +22,9 @@ fi
 javac --release 8 -encoding UTF-8 -cp "$platform" -d "$stage/classes" app/src/main/java/io/github/th2006464/henaniptv/*.java
 jar cf "$stage/app.jar" -C "$stage/classes" .
 "$tools/d8" --min-api 26 --lib "$platform" --output "$stage/dex" "$stage/app.jar"
+"$tools/aapt2" compile --dir app/src/main/res -o "$stage/resources.zip"
 "$tools/aapt2" link -I "$platform" --manifest app/src/main/AndroidManifest.xml -A "$assets" \
-  --version-code 2 --version-name 0.2.0 -o "$stage/base.apk"
+  --version-code 3 --version-name 0.2.1 -R "$stage/resources.zip" -o "$stage/base.apk"
 (cd "$stage/dex" && zip -q "$stage/base.apk" classes.dex)
 "$tools/zipalign" -f 4 "$stage/base.apk" "$stage/aligned.apk"
 if [[ ! -f build/debug.p12 ]]; then

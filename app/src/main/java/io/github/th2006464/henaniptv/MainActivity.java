@@ -2,6 +2,7 @@ package io.github.th2006464.henaniptv;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.graphics.Color;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
@@ -44,6 +45,12 @@ public final class MainActivity extends Activity {
     private String currentMedia;
     private String tvView;
     private VideoView liveVideo;
+    private LinearLayout liveRoot;
+    private LinearLayout liveContent;
+    private FrameLayout playerFrame;
+    private Button fullscreenButton;
+    private boolean fullscreen;
+    private int previousOrientation;
     private View liveCover;
     private ImageView liveDisplay;
     private LiveChannels.Channel liveChannel;
@@ -127,7 +134,9 @@ public final class MainActivity extends Activity {
         content.setPadding(dp(16), 0, dp(16), dp(24));
         scroll.addView(content);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        FrameLayout playerFrame = new FrameLayout(this);
+        liveRoot = root;
+        liveContent = content;
+        playerFrame = new FrameLayout(this);
         playerFrame.setBackground(PlayerUi.surface(this, Color.BLACK, 18, Color.TRANSPARENT));
         playerFrame.setClipToOutline(true);
         liveVideo = new VideoView(this);
@@ -143,6 +152,14 @@ public final class MainActivity extends Activity {
         android.util.DisplayMetrics display = getResources().getDisplayMetrics();
         int playerHeight = Math.min((display.widthPixels - dp(32)) * 9 / 16, display.heightPixels / 2);
         content.addView(playerFrame, new LinearLayout.LayoutParams(-1, playerHeight));
+        fullscreenButton = PlayerUi.button(this, "全屏", false);
+        fullscreenButton.setMinimumHeight(dp(48));
+        FrameLayout.LayoutParams fullscreenLayout = new FrameLayout.LayoutParams(-2, -2,
+                Gravity.BOTTOM | Gravity.END);
+        fullscreenLayout.setMargins(dp(8), dp(8), dp(8), dp(8));
+        playerFrame.addView(fullscreenButton, fullscreenLayout);
+        fullscreenButton.setOnClickListener(view -> setFullscreen(!fullscreen));
+        root.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, oright, ob) -> resizePlayer());
 
         LinearLayout metadata = new LinearLayout(this);
         metadata.setGravity(Gravity.CENTER_VERTICAL);
@@ -183,11 +200,47 @@ public final class MainActivity extends Activity {
         content.addView(buttons);
     }
 
+    private void setFullscreen(boolean enabled) {
+        fullscreen = enabled;
+        if (enabled) previousOrientation = getRequestedOrientation();
+        getWindow().setFlags(enabled ? android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN : 0,
+                android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        getWindow().getDecorView().setSystemUiVisibility(enabled
+                ? View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY : 0);
+        liveRoot.getChildAt(0).setVisibility(enabled ? View.GONE : View.VISIBLE);
+        for (int i = 1; i < liveContent.getChildCount(); i++) {
+            View child = liveContent.getChildAt(i);
+            child.setVisibility(enabled || (child == liveStatus && liveStatus.length() == 0)
+                    ? View.GONE : View.VISIBLE);
+        }
+        liveContent.setPadding(enabled ? 0 : dp(16), 0, enabled ? 0 : dp(16), enabled ? 0 : dp(24));
+        playerFrame.setClipToOutline(!enabled);
+        fullscreenButton.setText(enabled ? "退出全屏" : "全屏");
+        setRequestedOrientation(enabled ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                : previousOrientation);
+        resizePlayer();
+    }
+
+    private void resizePlayer() {
+        int height = fullscreen ? liveRoot.getHeight() - liveRoot.getPaddingTop() - liveRoot.getPaddingBottom()
+                : Math.min(Math.max(0, liveRoot.getWidth() - dp(32)) * 9 / 16, liveRoot.getHeight() / 2);
+        if (height > 0 && playerFrame.getLayoutParams().height != height) {
+            playerFrame.getLayoutParams().height = height;
+            playerFrame.requestLayout();
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (fullscreen) setFullscreen(false);
+        else super.onBackPressed();
+    }
+
     private void updateLiveStatus(String state, String detail) {
         liveTitle.setText(liveChannel.name);
         liveState.setText(state);
         liveStatus.setText(detail);
-        liveStatus.setVisibility(detail.isEmpty() ? View.GONE : View.VISIBLE);
+        liveStatus.setVisibility(fullscreen || detail.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
     private Button addChannelButton(LinearLayout buttons, LiveChannels.Channel channel) {

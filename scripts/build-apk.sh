@@ -10,11 +10,20 @@ mkdir -p build
 stage=$(mktemp -d "$PWD/build/stage.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/classes" "$stage/dex"
+assets=app/src/main/assets
+output=build/henan-iptv.apk
+if [[ -n "${HENAN_LIVE_SOURCES:-}" ]]; then
+  mkdir "$stage/assets"
+  cp app/src/main/assets/*.js "$stage/assets/"
+  cp "$HENAN_LIVE_SOURCES" "$stage/assets/live-sources.properties"
+  assets="$stage/assets"
+  output=build/henan-iptv-live.apk
+fi
 javac --release 8 -encoding UTF-8 -cp "$platform" -d "$stage/classes" app/src/main/java/io/github/th2006464/henaniptv/*.java
 jar cf "$stage/app.jar" -C "$stage/classes" .
 "$tools/d8" --min-api 26 --lib "$platform" --output "$stage/dex" "$stage/app.jar"
-"$tools/aapt2" link -I "$platform" --manifest app/src/main/AndroidManifest.xml -A app/src/main/assets \
-  --version-code 1 --version-name 0.1.0 -o "$stage/base.apk"
+"$tools/aapt2" link -I "$platform" --manifest app/src/main/AndroidManifest.xml -A "$assets" \
+  --version-code 2 --version-name 0.2.0 -o "$stage/base.apk"
 (cd "$stage/dex" && zip -q "$stage/base.apk" classes.dex)
 "$tools/zipalign" -f 4 "$stage/base.apk" "$stage/aligned.apk"
 if [[ ! -f build/debug.p12 ]]; then
@@ -25,4 +34,4 @@ fi
   --out "$stage/signed.apk" "$stage/aligned.apk"
 "$tools/apksigner" verify "$stage/signed.apk"
 "$tools/zipalign" -c 4 "$stage/signed.apk"
-mv "$stage/signed.apk" build/henan-iptv.apk
+mv "$stage/signed.apk" "$output"

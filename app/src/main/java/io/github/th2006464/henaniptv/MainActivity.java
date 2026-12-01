@@ -2,36 +2,55 @@ package io.github.th2006464.henaniptv;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.view.Gravity;
+import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.widget.VideoView;
 import java.io.BufferedReader;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.net.URI;
 import java.util.List;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
     private static final String TV_PAGE = "https://static.hntv.tv/kds/";
+    private static final String SHOW_PROGRAMMES = "io.github.th2006464.henaniptv.SHOW_PROGRAMMES";
     private final ScheduledExecutorService network = Executors.newSingleThreadScheduledExecutor();
     private WebView web;
     private Button cast;
     private String currentMedia;
     private String tvView;
+    private VideoView liveVideo;
+    private View liveCover;
+    private LiveChannels.Channel liveChannel;
+    private Button cityButton;
+    private Button civilButton;
+    private Button programmes;
+    private TextView liveStatus;
+    private boolean foreground;
+    private int liveRequest;
+    private Future<?> liveResolution;
     private Dlna.Device receiver;
     // The executor owns transport state and serializes start, stop, and cleanup.
     private Dlna.Device playingOnNetwork;
@@ -40,9 +59,6 @@ public final class MainActivity extends Activity {
     @Override
     public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
-        currentMedia = readScript("current-media.js");
-        tvView = readScript("tv-view.js");
-
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.rgb(18, 26, 35));
@@ -62,6 +78,12 @@ public final class MainActivity extends Activity {
         header.addView(title, new LinearLayout.LayoutParams(0, dp(48), 1));
         title.setGravity(Gravity.CENTER_VERTICAL);
         cast = new Button(this);
+        programmes = new Button(this);
+        programmes.setVisibility(View.GONE);
+        programmes.setText("回看");
+        programmes.setOnClickListener(view ->
+                startActivity(new Intent(this, MainActivity.class).putExtra(SHOW_PROGRAMMES, true)));
+        header.addView(programmes);
         cast.setText("投屏");
         cast.setOnClickListener(view -> {
             if (receiver == null) findReceivers();
@@ -69,7 +91,120 @@ public final class MainActivity extends Activity {
         });
         header.addView(cast);
         root.addView(header);
+        setContentView(root);
 
+        if (getIntent().getBooleanExtra(SHOW_PROGRAMMES, false)) {
+            addWebView(root);
+            return;
+        }
+        try (InputStreamReader source = new InputStreamReader(getAssets().open(LiveChannels.ASSET), StandardCharsets.UTF_8)) {
+            addLiveView(root, LiveChannels.read(source));
+            return;
+        } catch (FileNotFoundException noLiveConfiguration) {
+            addWebView(root);
+        } catch (IOException invalidConfiguration) {
+            cast.setEnabled(false);
+            addStatus(root).setText("直播源配置无效");
+        }
+    }
+
+    private void addLiveView(LinearLayout root, LiveChannels channels) {
+        liveChannel = channels.city;
+        programmes.setVisibility(View.VISIBLE);
+        FrameLayout playerFrame = new FrameLayout(this);
+        liveVideo = new VideoView(this);
+        liveVideo.setKeepScreenOn(true);
+        playerFrame.addView(liveVideo, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        liveCover = new View(this);
+        liveCover.setBackgroundColor(Color.BLACK);
+        playerFrame.addView(liveCover, new FrameLayout.LayoutParams(-1, -1));
+        android.util.DisplayMetrics display = getResources().getDisplayMetrics();
+        int playerHeight = Math.min(display.widthPixels * 9 / 16, display.heightPixels / 2);
+        root.addView(playerFrame, new LinearLayout.LayoutParams(-1, playerHeight));
+        liveStatus = addStatus(root);
+        liveVideo.setOnPreparedListener(player -> {
+            liveCover.setVisibility(View.GONE);
+            liveStatus.setText(liveChannel.name + " · 直播");
+        });
+        liveVideo.setOnErrorListener((player, what, detail) -> {
+            liveCover.setVisibility(View.VISIBLE);
+            liveStatus.setText(liveChannel.name + "暂时无法播放，点频道重试");
+            return true;
+        });
+        liveVideo.setOnCompletionListener(player -> {
+            liveCover.setVisibility(View.VISIBLE);
+            liveStatus.setText("直播已中断，点频道重试");
+        });
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setPadding(dp(12), 0, dp(12), dp(12));
+        cityButton = addChannelButton(buttons, channels.city);
+        civilButton = addChannelButton(buttons, channels.civil);
+        root.addView(buttons);
+    }
+
+    private TextView addStatus(LinearLayout root) {
+        TextView status = new TextView(this);
+        status.setTextColor(Color.WHITE);
+        status.setPadding(dp(16), dp(8), dp(16), dp(8));
+        status.setTextSize(18);
+        root.addView(status);
+        return status;
+    }
+
+    private Button addChannelButton(LinearLayout buttons, LiveChannels.Channel channel) {
+        Button button = new Button(this);
+        button.setText(channel.name);
+        button.setTextSize(18);
+        button.setOnClickListener(view -> {
+            liveChannel = channel;
+            playLiveChannel();
+        });
+        buttons.addView(button, new LinearLayout.LayoutParams(0, dp(56), 1));
+        return button;
+    }
+
+    private void playLiveChannel() {
+        cancelLiveResolution();
+        int request = liveRequest;
+        LiveChannels.Channel selected = liveChannel;
+        liveCover.setVisibility(View.VISIBLE);
+        liveVideo.stopPlayback();
+        liveStatus.setText("正在连接" + selected.name);
+        liveResolution = network.submit(() -> {
+            try {
+                URI resolved = selected.resolve();
+                runOnUiThread(() -> {
+                    if (!foreground || request != liveRequest) return;
+                    liveVideo.setVideoURI(Uri.parse(resolved.toASCIIString()));
+                    liveVideo.start();
+                });
+            } catch (IOException error) {
+                runOnUiThread(() -> {
+                    if (foreground && request == liveRequest) {
+                        liveStatus.setText(selected.name + "直播源暂不可用，点频道重试");
+                    }
+                });
+            }
+        });
+    }
+
+    private void cancelLiveResolution() {
+        liveRequest++;
+        if (liveResolution != null) liveResolution.cancel(false);
+    }
+
+    private void setChannelButtonsEnabled(boolean enabled) {
+        if (liveVideo != null) {
+            cityButton.setEnabled(enabled);
+            civilButton.setEnabled(enabled);
+            programmes.setEnabled(enabled);
+        }
+    }
+
+    private void addWebView(LinearLayout root) {
+        currentMedia = readScript("current-media.js");
+        tvView = readScript("tv-view.js");
         web = new WebView(this);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
@@ -100,7 +235,6 @@ public final class MainActivity extends Activity {
             }
         });
         root.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
-        setContentView(root);
         web.loadUrl(TV_PAGE);
     }
 
@@ -144,6 +278,22 @@ public final class MainActivity extends Activity {
 
     private void castCurrentMedia(Dlna.Device device) {
         cast.setEnabled(false);
+        if (liveVideo != null) {
+            LiveChannels.Channel selected = liveChannel;
+            setChannelButtonsEnabled(false);
+            network.execute(() -> {
+                try {
+                    startCasting(device, selected.resolve().toASCIIString(), selected.name, null);
+                } catch (IOException error) {
+                    runOnUiThread(() -> {
+                        if (isDestroyed() || isFinishing()) return;
+                        resetButton();
+                        message("直播源暂不可用，请重新投屏");
+                    });
+                }
+            });
+            return;
+        }
         web.evaluateJavascript(currentMedia, result -> {
             if (isDestroyed() || isFinishing()) return;
             try {
@@ -159,25 +309,36 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void startCasting(Dlna.Device device, String url, String title, long expires) {
+    private void startCasting(Dlna.Device device, String url, String title, Long trialDeadline) {
         try {
-            if (expires <= android.os.SystemClock.elapsedRealtime()) throw new IOException("Playback expired");
+            if (trialDeadline != null && trialDeadline <= android.os.SystemClock.elapsedRealtime()) {
+                throw new IOException("Playback expired");
+            }
             device.play(url, title);
             playingOnNetwork = device;
-            long delay = Math.max(0, expires - android.os.SystemClock.elapsedRealtime());
-            try {
-                deadline = network.schedule(this::stopOnNetwork, delay, TimeUnit.MILLISECONDS);
-            } catch (java.util.concurrent.RejectedExecutionException closing) {
-                // Activity cleanup has already queued a stop.
-                return;
+            if (trialDeadline != null) {
+                long delay = Math.max(0, trialDeadline - android.os.SystemClock.elapsedRealtime());
+                try {
+                    deadline = network.schedule(this::stopOnNetwork, delay, TimeUnit.MILLISECONDS);
+                } catch (java.util.concurrent.RejectedExecutionException closing) {
+                    // Activity cleanup has already queued a stop.
+                    return;
+                }
             }
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing()) return;
                 receiver = device;
                 cast.setText("停止投屏");
                 cast.setEnabled(true);
-                web.evaluateJavascript("(() => { const video = document.querySelector('#vs video'); "
-                        + "if (video && !video.muted) { video.dataset.henanIptvMuted = 'true'; video.muted = true; } })()", null);
+                if (liveVideo != null) {
+                    cancelLiveResolution();
+                    liveCover.setVisibility(View.VISIBLE);
+                    liveVideo.stopPlayback();
+                    liveStatus.setText("已发送至电视 · " + title);
+                } else {
+                    web.evaluateJavascript("(() => { const video = document.querySelector('#vs video'); "
+                            + "if (video && !video.muted) { video.dataset.henanIptvMuted = 'true'; video.muted = true; } })()", null);
+                }
                 message("已向电视发送播放指令");
             });
         } catch (Exception error) {
@@ -203,8 +364,12 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
                 receiver = null;
-                web.evaluateJavascript("(() => { const video = document.querySelector('#vs video[data-henan-iptv-muted]'); "
-                        + "if (video) { video.muted = false; delete video.dataset.henanIptvMuted; } })()", null);
+                if (liveVideo != null) {
+                    if (foreground) playLiveChannel();
+                } else {
+                    web.evaluateJavascript("(() => { const video = document.querySelector('#vs video[data-henan-iptv-muted]'); "
+                            + "if (video) { video.muted = false; delete video.dataset.henanIptvMuted; } })()", null);
+                }
                 resetButton();
             });
         } catch (IOException error) {
@@ -229,6 +394,7 @@ public final class MainActivity extends Activity {
     private void resetButton() {
         cast.setEnabled(true);
         cast.setText("投屏");
+        setChannelButtonsEnabled(true);
     }
 
     private void message(String text) {
@@ -240,10 +406,27 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        foreground = true;
+        if (liveVideo != null && receiver == null) playLiveChannel();
+    }
+
+    @Override
+    protected void onStop() {
+        foreground = false;
+        if (liveVideo != null) {
+            cancelLiveResolution();
+            liveVideo.stopPlayback();
+        }
+        super.onStop();
+    }
+
+    @Override
     protected void onDestroy() {
         network.execute(this::stopOnNetwork);
         network.shutdown();
-        web.destroy();
+        if (web != null) web.destroy();
         super.onDestroy();
     }
 }
